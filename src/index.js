@@ -3,6 +3,8 @@
  * Handles HTTP background file uploads from an iOS or Android device.
  */
 import { NativeModules, DeviceEventEmitter } from 'react-native';
+import { createUploadQueue } from './uploadQueue';
+import { createNativeUploadQueueStorage } from './uploadQueueStorage';
 
 export type UploadEvent = 'progress' | 'error' | 'completed' | 'cancelled';
 
@@ -19,6 +21,8 @@ export type StartUploadArgs = {
   // This option is needed for multipart type
   field?: string,
   customUploadId?: string,
+  queueKey?: string,
+  maxRetries?: number,
   // parameters are supported only in multipart type
   parameters?: { [string]: string },
   headers?: Object,
@@ -36,6 +40,24 @@ if (NativeModules.VydiaRNFileUploader) {
   NativeModule.addListener(eventPrefix + 'cancelled');
   NativeModule.addListener(eventPrefix + 'completed');
 }
+
+const uploadQueue = createUploadQueue({
+  startUpload: options => NativeModule.startUpload(options),
+  cancelUpload: uploadId => NativeModule.cancelUpload(uploadId),
+  storage: createNativeUploadQueueStorage(NativeModule),
+  networkProvider:
+    typeof NativeModule.getNetworkStatus === 'function'
+      ? () => NativeModule.getNetworkStatus()
+      : undefined,
+});
+
+['progress', 'error', 'cancelled', 'completed'].forEach(eventType => {
+  DeviceEventEmitter.addListener(eventPrefix + eventType, data => {
+    uploadQueue.handleUploadEvent(eventType, data).catch(() => {});
+  });
+});
+
+uploadQueue.restore().catch(() => {});
 
 /*
 Gets file information for the path specified.
@@ -60,7 +82,7 @@ export const getFileInfo = (path: string): Promise<Object> => {
 };
 
 /*
-Starts uploading a file to an HTTP endpoint.
+Adds an upload to the persistent upload queue.
 Options object:
 {
   url: string.  url to post to.
@@ -71,12 +93,20 @@ Options object:
     enabled: boolean to enable/disabled notifications, true by default.
 }
 
-Returns a promise with the string ID of the upload.  Will reject if there is a connection problem, the file doesn't exist, or there is some other problem.
+Returns a promise with the string ID of the upload. Uploads are started in
+submission order and the returned ID is stable across retries and restores.
+Re-submitting an upload with the same queue key updates its options in place.
 
 It is recommended to add listeners in the .then of this promise.
 
 */
 export const startUpload = (options: StartUploadArgs): Promise<string> =>
+  uploadQueue.enqueue(options);
+
+/*
+Starts an upload directly, bypassing the persistent queue.
+*/
+export const startUploadNow = (options: StartUploadArgs): Promise<string> =>
   NativeModule.startUpload(options);
 
 /*
@@ -95,7 +125,12 @@ export const cancelUpload = (cancelUploadId: string): Promise<boolean> => {
   if (typeof cancelUploadId !== 'string') {
     return Promise.reject(new Error('Upload ID must be a string'));
   }
-  return NativeModule.cancelUpload(cancelUploadId);
+  return uploadQueue.cancelUpload(cancelUploadId).then(cancelledByQueue => {
+    if (cancelledByQueue) {
+      return true;
+    }
+    return NativeModule.cancelUpload(cancelUploadId);
+  });
 };
 
 /*
@@ -119,4 +154,39 @@ export const addListener = (
   });
 };
 
-export default { startUpload, cancelUpload, addListener, getFileInfo };
+/*
+Returns the current pending queue, including uploads waiting for a retry.
+*/
+export const getPendingUploads = (): Promise<Array<Object>> =>
+  uploadQueue.getPendingUploads();
+
+/*
+Reports connectivity from the host application. This is optional when the
+native network status method is available. Offline is only accepted after the
+configured confirmation count and hold window.
+*/
+export const setNetworkStatus = (isConnected: boolean) => {
+  uploadQueue.setNetworkStatus(isConnected);
+};
+
+export const getNetworkState = () => uploadQueue.getNetworkState();
+
+/*
+Restores persisted uploads and immediately schedules the next one.
+*/
+export const resumeUploadQueue = (): Promise<void> => uploadQueue.resume();
+
+export const getUploadQueue = () => uploadQueue;
+
+export default {
+  startUpload,
+  startUploadNow,
+  cancelUpload,
+  addListener,
+  getFileInfo,
+  getPendingUploads,
+  setNetworkStatus,
+  getNetworkState,
+  resumeUploadQueue,
+  getUploadQueue,
+};

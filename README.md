@@ -108,7 +108,7 @@ const options = {
 }
 
 Upload.startUpload(options).then((uploadId) => {
-  console.log('Upload started')
+  console.log('Upload queued')
   Upload.addListener('progress', uploadId, (data) => {
     console.log(`Progress: ${data.progress}%`)
   })
@@ -151,9 +151,14 @@ All top-level methods are available as named exports or methods on the default e
 
 ### startUpload(options)
 
-The primary method you will use, this starts the upload process.
+The primary method you will use, this adds the upload to a persistent queue.
+Uploads run one at a time in submission order. A queued upload is kept until
+the native layer reports a successful HTTP response (2xx), so transient
+disconnects and process restarts do not silently discard work.
 
-Returns a promise with the string ID of the upload.  Will reject if there is a connection problem, the file doesn't exist, or there is some other problem.
+Returns a promise with the stable string ID of the upload. The ID is reused
+for retries. Re-submitting an upload with the same `queueKey` replaces its
+options in place without moving it to the end of the queue.
 
 `options` is an object with following values:
 
@@ -166,12 +171,43 @@ Returns a promise with the string ID of the upload.  Will reject if there is a c
 |`type`|'raw' or 'multipart'|Optional|`raw`|Primary upload type.||
 |`method`|string|Optional|`POST`|HTTP method||
 |`customUploadId`|string|Optional||`startUpload` returns a Promise that includes the upload ID, which can be used for future status checks.  By default, the upload ID is automatically generated.  This parameter allows a custom ID to use instead of the default.||
+|`queueKey`|string|Optional|`method + url + path`|Stable identity for queue de-duplication. Re-submitting the same key updates the queued options but keeps the original position.||
+|`maxRetries`|number|Optional|`2`|Retries after the first failed attempt. Retries use exponential backoff and stop when exhausted.||
 |`headers`|object|Optional||HTTP headers|`{ 'Accept': 'application/json' }`|
 |`field`|string|Required if `type: 'multipart'`||The form field name for the file.  Only used when `type: 'multipart`|`uploaded-file`|
 |`parameters`|object|Optional||Additional form fields to include in the HTTP request. Only used when `type: 'multipart`||
 |`notification`|Notification object (see below)|Optional||Android only.  |`{ enabled: true, onProgressTitle: "Uploading...", autoClear: true }`|
 |`useUtf8Charset`|boolean|Optional||Android only. Set to true to use `utf-8` as charset. ||
 |`appGroup`|string|Optional|iOS only. App group ID needed for share extensions to be able to properly call the library. See: https://developer.apple.com/documentation/foundation/nsfilemanager/1412643-containerurlforsecurityapplicati
+
+### Persistent upload queue
+
+The queue stores its state through the native module before starting an upload.
+On startup it restores unconfirmed uploads and resumes them in submission
+order. A retry keeps the same position in the queue. Once retries are exhausted
+the upload remains available with a `failed` status and is not retried again
+unless it is re-submitted with the same key.
+
+```js
+Upload.getPendingUploads().then(items => {
+  // items: [{ key, sequence, uploadId, options, status, attempts, ... }]
+})
+
+// If your app already monitors connectivity, forward samples to the queue.
+Upload.setNetworkStatus(true)
+Upload.resumeUploadQueue()
+```
+
+Without an explicit connectivity source the library polls the native network
+state. By default it requires three consecutive offline samples and a one
+second hold window before treating the connection as down; one online sample
+is enough to resume.
+
+### startUploadNow(options)
+
+Starts a native upload immediately and bypasses the persistent queue. This is
+the old `startUpload` behavior and is useful for callers that already manage
+their own queue.
 
 ### Notification Object (Android Only)
 |Name|Type|Required|Description|Example|

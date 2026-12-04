@@ -13,6 +13,7 @@ require "json"
    s.source = { git: package[:repository][:url] }
    s.source_files = "ios/*.{h,m}"
    s.platform = :ios, "9.0"
+   s.frameworks = "SystemConfiguration"
 
    s.dependency "React"
  end

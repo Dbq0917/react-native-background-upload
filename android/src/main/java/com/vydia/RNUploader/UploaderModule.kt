@@ -4,6 +4,8 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.util.Log
 import android.webkit.MimeTypeMap
@@ -24,11 +26,64 @@ import java.util.concurrent.TimeUnit
 
 class UploaderModule(val reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext), LifecycleEventListener {
   private val TAG = "UploaderBridge"
+  private val QUEUE_PREFERENCES = "RNBackgroundUploadQueue"
+  private val QUEUE_STATE_KEY = "uploadQueueState"
   private var notificationChannelID = "BackgroundUploadChannel"
   private var isGlobalRequestObserver = false
 
   override fun getName(): String {
     return "RNFileUploader"
+  }
+
+  @Suppress("DEPRECATION")
+  @ReactMethod
+  fun getNetworkStatus(promise: Promise) {
+    try {
+      val manager = reactContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+      val connected = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val network = manager.activeNetwork
+        val capabilities = manager.getNetworkCapabilities(network)
+        capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+      } else {
+        manager.activeNetworkInfo?.isConnected == true
+      }
+      promise.resolve(connected)
+    } catch (exc: Exception) {
+      exc.printStackTrace()
+      Log.e(TAG, exc.message, exc)
+      promise.reject(exc)
+    }
+  }
+
+  @ReactMethod
+  fun getUploadQueueState(promise: Promise) {
+    try {
+      val preferences = reactContext.getSharedPreferences(QUEUE_PREFERENCES, Context.MODE_PRIVATE)
+      promise.resolve(preferences.getString(QUEUE_STATE_KEY, null))
+    } catch (exc: Exception) {
+      exc.printStackTrace()
+      Log.e(TAG, exc.message, exc)
+      promise.reject(exc)
+    }
+  }
+
+  @ReactMethod
+  fun setUploadQueueState(state: String?, promise: Promise) {
+    try {
+      val preferences = reactContext.getSharedPreferences(QUEUE_PREFERENCES, Context.MODE_PRIVATE)
+      val editor = preferences.edit()
+      if (state == null) {
+        editor.remove(QUEUE_STATE_KEY)
+      } else {
+        editor.putString(QUEUE_STATE_KEY, state)
+      }
+      editor.commit()
+      promise.resolve(true)
+    } catch (exc: Exception) {
+      exc.printStackTrace()
+      Log.e(TAG, exc.message, exc)
+      promise.reject(exc)
+    }
   }
 
   /*
@@ -184,7 +239,7 @@ class UploaderModule(val reactContext: ReactApplicationContext) : ReactContextBa
     val filePath = options.getString("path")
     val method = if (options.hasKey("method") && options.getType("method") == ReadableType.String) options.getString("method") else "POST"
     val maxRetries = if (options.hasKey("maxRetries") && options.getType("maxRetries") == ReadableType.Number) options.getInt("maxRetries") else 2
-    val customUploadId = if (options.hasKey("customUploadId") && options.getType("method") == ReadableType.String) options.getString("customUploadId") else null
+    val customUploadId = if (options.hasKey("customUploadId") && options.getType("customUploadId") == ReadableType.String) options.getString("customUploadId") else null
     try {
       val request = if (requestType == "raw") {
         BinaryUploadRequest(this.reactApplicationContext, url!!)

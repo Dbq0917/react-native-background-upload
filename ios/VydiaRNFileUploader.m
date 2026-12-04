@@ -3,6 +3,7 @@
 #import <React/RCTEventEmitter.h>
 #import <React/RCTBridgeModule.h>
 #import <Photos/Photos.h>
+#import <SystemConfiguration/SystemConfiguration.h>
 
 @interface VydiaRNFileUploader : RCTEventEmitter <RCTBridgeModule, NSURLSessionTaskDelegate>
 {
@@ -18,6 +19,7 @@ RCT_EXPORT_MODULE();
 static int uploadId = 0;
 static RCTEventEmitter* staticEventEmitter = nil;
 static NSString *BACKGROUND_SESSION_ID = @"ReactNativeBackgroundUpload";
+static NSString *UPLOAD_QUEUE_STATE_KEY = @"RNBackgroundUploadQueueState";
 NSURLSession *_urlSession = nil;
 
 + (BOOL)requiresMainQueueSetup {
@@ -83,6 +85,45 @@ RCT_EXPORT_METHOD(getFileInfo:(NSString *)path resolve:(RCTPromiseResolveBlock)r
     @catch (NSException *exception) {
         reject(@"RN Uploader", exception.name, nil);
     }
+}
+
+RCT_EXPORT_METHOD(getNetworkStatus:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject)
+{
+    SCNetworkReachabilityRef reachability = SCNetworkReachabilityCreateWithName(NULL, "www.apple.com");
+    if (reachability == NULL)
+    {
+        resolve(@NO);
+        return;
+    }
+
+    SCNetworkReachabilityFlags flags;
+    BOOL gotFlags = SCNetworkReachabilityGetFlags(reachability, &flags);
+    CFRelease(reachability);
+
+    BOOL reachable = gotFlags
+        && (flags & kSCNetworkReachabilityFlagsReachable)
+        && !(flags & kSCNetworkReachabilityFlagsConnectionRequired);
+    resolve(@(reachable));
+}
+
+RCT_EXPORT_METHOD(getUploadQueueState:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject)
+{
+    resolve([[[NSUserDefaults standardUserDefaults] stringForKey:UPLOAD_QUEUE_STATE_KEY] copy]);
+}
+
+RCT_EXPORT_METHOD(setUploadQueueState:(NSString *)state resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject)
+{
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if (state == nil)
+    {
+        [defaults removeObjectForKey:UPLOAD_QUEUE_STATE_KEY];
+    }
+    else
+    {
+        [defaults setObject:state forKey:UPLOAD_QUEUE_STATE_KEY];
+    }
+    [defaults synchronize];
+    resolve(@YES);
 }
 
 /*
